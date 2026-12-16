@@ -21,6 +21,12 @@
  */
 
 import type { ColumnMetadata } from "@c9up/atlas";
+import {
+	DATETIME_FIELD_ZONE,
+	dateFieldKind,
+	dateFieldValue,
+	dateTimeStep,
+} from "../dateFields.js";
 import type { FormFieldOverride, Resource } from "../types.js";
 
 const SKIPPED_COLUMN_NAMES: ReadonlySet<string> = new Set([
@@ -73,6 +79,9 @@ export interface FormField {
 	isCheckbox: boolean;
 	isTextarea: boolean;
 	value: string;
+	/** `step` attribute of a `datetime-local` holding seconds; `""` for none. */
+	step: string;
+	hasStep: boolean;
 	required: boolean;
 	placeholder: string;
 	hasPlaceholder: boolean;
@@ -160,22 +169,46 @@ function buildField(
 	const rawValue =
 		writeOnly || inputType === "password" ? undefined : source?.[name];
 	const isCheckbox = inputType === "checkbox";
-	const value =
-		rawValue === undefined || rawValue === null ? "" : String(rawValue);
+	const value = fieldValue(inputType, rawValue);
+	const step = inputType === "datetime-local" ? dateTimeStep(value) : "";
 	return {
 		name,
 		fieldId: ["f-", name].join(""),
-		label: override?.label ?? titleise(name),
+		label: override?.label ?? inferredLabel(name, inputType),
 		inputType,
 		isCheckbox,
 		isTextarea: inputType === "textarea",
 		value,
+		step,
+		hasStep: step !== "",
 		required: override?.required === true,
 		placeholder: override?.placeholder ?? "",
 		hasPlaceholder: override?.placeholder !== undefined,
 		checked: isCheckbox ? Boolean(rawValue) : false,
 		error: errors?.[name] ?? "",
 	};
+}
+
+/**
+ * A value in its control's format (bug 031): a date or date-time control shows
+ * nothing for a value outside its own format, so `String(value)` of a DateTime
+ * rendered blank and was saved back blank.
+ */
+function fieldValue(inputType: InputType, rawValue: unknown): string {
+	if (rawValue === undefined || rawValue === null) return "";
+	if (inputType === "date") return dateFieldValue("date", rawValue);
+	if (inputType === "datetime-local") {
+		return dateFieldValue("datetime", rawValue);
+	}
+	return String(rawValue);
+}
+
+/** The label of a field without an override; a date-time names its zone. */
+function inferredLabel(name: string, inputType: InputType): string {
+	const label = titleise(name);
+	return inputType === "datetime-local"
+		? [label, " (", DATETIME_FIELD_ZONE, ")"].join("")
+		: label;
 }
 
 function shouldSkipColumn(
@@ -202,8 +235,9 @@ function inferInputType(c: ColumnMetadata): InputType {
 	if (type === "integer" || type === "bigint" || type === "number") {
 		return "number";
 	}
-	if (type === "date") return "date";
-	if (type === "datetime" || type === "timestamp") return "datetime-local";
+	const dateKind = dateFieldKind(c);
+	if (dateKind === "date") return "date";
+	if (dateKind === "datetime") return "datetime-local";
 	if (type === "text" || type === "longtext") return "textarea";
 	const name = c.propertyKey.toLowerCase();
 	if (name.includes("email")) return "email";

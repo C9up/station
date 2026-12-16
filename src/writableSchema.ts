@@ -7,6 +7,13 @@
 
 import type { ColumnMetadata } from "@c9up/atlas";
 import { isFrameworkManaged } from "./columns.js";
+import {
+	dateFieldKind,
+	isDateFieldValue,
+	isDateTimeFieldValue,
+	parseDateField,
+	parseDateTimeField,
+} from "./dateFields.js";
 import type { Resource } from "./types.js";
 
 // ── @c9up/rune structural surface (57.7) ───────────────────────────────────
@@ -23,6 +30,11 @@ interface RuneRuleChain {
 	optional(): RuneRuleChain;
 	nullable(): RuneRuleChain;
 	parse(fn: (value: unknown) => unknown): RuneRuleChain;
+	custom(
+		name: string,
+		validate: (value: unknown) => boolean,
+		message?: string,
+	): RuneRuleChain;
 }
 
 /** rune's `rules` factory — the constructors Station maps columns to. */
@@ -192,12 +204,40 @@ function columnChain(
 		? rune.rules.number().parse(parseNumeric)
 		: JSON_COLUMN_TYPES.has(type)
 			? rune.rules.any()
-			: rune.rules.string();
+			: dateChain(c, rune);
 	if (!required) {
 		chain = chain.optional();
 		if (c.nullable === true) chain = chain.nullable();
 	}
 	return chain;
+}
+
+/**
+ * The rule of a text column, which for a date or date-time column reads the
+ * form's value back (bug 031): a `datetime-local` value carries no zone, and
+ * atlas refuses such a string rather than guess one, so it is read in the zone
+ * the form showed it in. A value that names no real date is a 422 here, not an
+ * atlas error at save time.
+ */
+function dateChain(c: ColumnMetadata, rune: RuneModule): RuneRuleChain {
+	const kind = dateFieldKind(c);
+	if (kind === "date") {
+		return rune.rules
+			.string()
+			.parse(parseDateField)
+			.custom("dateField", isDateFieldValue, "must be a date (YYYY-MM-DD)");
+	}
+	if (kind === "datetime") {
+		return rune.rules
+			.string()
+			.parse(parseDateTimeField)
+			.custom(
+				"dateTimeField",
+				isDateTimeFieldValue,
+				"must be a date and time (YYYY-MM-DDTHH:mm, UTC)",
+			);
+	}
+	return rune.rules.string();
 }
 
 /**
